@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="ms">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Filter Runner: Stomp Mode</title>
+    <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet">
+    <style>
+        body { margin: 0; background: #050505; color: #fff; font-family: 'Press Start 2P', cursive; display: flex; flex-direction: column; align-items: center; overflow: hidden; }
+        .ui-header { margin: 15px; font-size: 10px; color: #3498db; }
+        .game-container { display: flex; gap: 10px; background: #000; padding: 10px; border: 4px solid #444; }
+        canvas { background: #1a1a2e; border: 2px solid #333; }
+        .sidebar { width: 160px; background: #111; padding: 10px; border-left: 2px solid #444; text-align: center; }
+        .bottle-frame { width: 60px; height: 160px; border: 2px solid #fff; border-top: none; border-radius: 0 0 20px 20px; margin: 15px auto; display: flex; flex-direction: column-reverse; overflow: hidden; position: relative; }
+        .result-tank { width: 60px; height: 40px; border: 2px solid #fff; border-radius: 5px 5px 10px 10px; margin: 5px auto; position: relative; overflow: hidden; }
+        .layer-item { width: 100%; height: 25%; }
+        .liquid { position: absolute; width: 100%; height: 0; transition: 2s ease-in; }
+        #dirty-water { top: 0; background: rgba(101, 67, 33, 0.9); }
+        #clean-water { bottom: 0; background: rgba(0, 191, 255, 0.7); }
+        .btn-reset { margin-top: 15px; padding: 10px; font-family: 'Press Start 2P'; font-size: 7px; background: #e74c3c; color: #fff; border: none; cursor: pointer; }
+    </style>
+</head>
+<body>
+
+    <div class="ui-header">ELAK KUMAN ATAU LOMPAT ATAS MEREKA! | SKOR: <span id="score">0</span></div>
+    
+    <div class="game-container">
+        <canvas id="gameCanvas" width="650" height="400"></canvas>
+
+        <div class="sidebar">
+            <div style="font-size: 8px;">PENAPIS</div>
+            <div class="bottle-frame" id="bottle-display">
+                <div id="dirty-water" class="liquid"></div>
+            </div>
+            <div class="result-tank">
+                <div id="clean-water" class="liquid"></div>
+            </div>
+            <button class="btn-reset" onclick="location.reload()">RESTART</button>
+        </div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+
+        const WORLD_WIDTH = 2200;
+        let cameraX = 0;
+        let score = 0;
+        let collectedOrder = [];
+        const correctOrder = ['kapas', 'arang', 'pasir', 'batu'];
+
+        let player = { x: 100, y: 300, w: 25, h: 25, dy: 0, speed: 4, jump: 15, grounded: false, alive: true };
+        let gravity = 0.5;
+        let keys = {};
+
+        // Bahan dengan Label & Warna
+        let materials = [
+            { x: 300, y: 310, type: 'kapas', color: '#ffffff', label: 'KAPAS', collected: false },
+            { x: 850, y: 150, type: 'arang', color: '#222222', label: 'ARANG', collected: false },
+            { x: 1400, y: 250, type: 'pasir', color: '#ff9800', label: 'PASIR', collected: false },
+            { x: 1950, y: 120, type: 'batu', color: '#95a5a6', label: 'BATU', collected: false }
+        ];
+
+        let platforms = [
+            { x: 0, y: 360, w: WORLD_WIDTH, h: 40 },
+            { x: 250, y: 260, w: 120, h: 15 },
+            { x: 550, y: 200, w: 150, h: 15 },
+            { x: 800, y: 220, w: 150, h: 15 },
+            { x: 1100, y: 180, w: 100, h: 15 },
+            { x: 1350, y: 300, w: 150, h: 15 },
+            { x: 1650, y: 230, w: 100, h: 15 },
+            { x: 1900, y: 180, w: 150, h: 15 }
+        ];
+
+        let enemies = [
+            { x: 500, y: 330, w: 30, h: 30, speed: 2, range: 150, startX: 500, alive: true },
+            { x: 1200, y: 330, w: 30, h: 30, speed: 2.5, range: 200, startX: 1200, alive: true },
+            { x: 1700, y: 200, w: 30, h: 30, speed: 2, range: 100, startX: 1700, alive: true },
+            { x: 1000, y: 330, w: 30, h: 30, speed: 1.5, range: 400, startX: 1000, alive: true }
+        ];
+
+        function playSfx(freq, type, dur) {
+            const osc = audioCtx.createOscillator();
+            const g = audioCtx.createGain();
+            osc.type = type; osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+            g.gain.setValueAtTime(0.05, audioCtx.currentTime);
+            g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + dur);
+            osc.connect(g); g.connect(audioCtx.destination);
+            osc.start(); osc.stop(audioCtx.currentTime + dur);
+        }
+
+        window.addEventListener('keydown', e => keys[e.code] = true);
+        window.addEventListener('keyup', e => keys[e.code] = false);
+
+        function update() {
+            if (!player.alive) return;
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+
+            if (keys['ArrowRight']) player.x += player.speed;
+            if (keys['ArrowLeft']) player.x -= player.speed;
+            if (keys['ArrowUp'] && player.grounded) {
+                player.dy = -player.jump; player.grounded = false;
+                playSfx(400, 'square', 0.1);
+            }
+
+            player.dy += gravity; player.y += player.dy;
+            cameraX = player.x - canvas.width / 2;
+            if (cameraX < 0) cameraX = 0;
+            if (cameraX > WORLD_WIDTH - canvas.width) cameraX = WORLD_WIDTH - canvas.width;
+
+            // Collision Platforms
+            player.grounded = false;
+            platforms.forEach(p => {
+                if (player.x < p.x + p.w && player.x + player.w > p.x && player.y + player.h > p.y && player.y + player.h < p.y + p.h && player.dy >= 0) {
+                    player.y = p.y - player.h; player.dy = 0; player.grounded = true;
+                }
+            });
+
+            // Enemy Collision & Stomp Logic
+            enemies.forEach(en => {
+                if (!en.alive) return;
+                en.x += en.speed;
+                if (Math.abs(en.x - en.startX) > en.range) en.speed *= -1;
+
+                if (player.x < en.x + en.w && player.x + player.w > en.x && player.y < en.y + en.h && player.y + player.h > en.y) {
+                    // Cek jika lompat atas kepala
+                    if (player.dy > 0 && player.y + player.h < en.y + 15) {
+                        en.alive = false;
+                        player.dy = -10; // Melantun ke atas
+                        score += 150;
+                        playSfx(800, 'sine', 0.1);
+                    } else {
+                        gameOver();
+                    }
+                }
+            });
+
+            // Item Collection
+            materials.forEach(m => {
+                if (!m.collected && player.x < m.x + 30 && player.x + player.w > m.x && player.y < m.y + 30 && player.y + player.h > m.y) {
+                    if (m.type === correctOrder[collectedOrder.length]) {
+                        m.collected = true;
+                        collectedOrder.push(m.type);
+                        score += 200;
+                        playSfx(600, 'sine', 0.2);
+                        const layer = document.createElement('div');
+                        layer.className = 'layer-item';
+                        layer.style.backgroundColor = m.color;
+                        document.getElementById('bottle-display').appendChild(layer);
+                        if (collectedOrder.length === 4) startFiltration(true);
+                    } else {
+                        startFiltration(false);
+                    }
+                }
+            });
+            document.getElementById('score').innerText = score;
+        }
+
+        function gameOver() {
+            player.alive = false;
+            playSfx(80, 'sawtooth', 0.5);
+            alert("GAME OVER! Anda dilanggar kuman.");
+            location.reload();
+        }
+
+        function startFiltration(success) {
+            player.speed = 0;
+            document.getElementById('dirty-water').style.height = "100%";
+            setTimeout(() => {
+                document.getElementById('dirty-water').style.height = "0";
+                document.getElementById('clean-water').style.height = "100%";
+                if (!success) document.getElementById('clean-water').style.backgroundColor = "#654321";
+                setTimeout(() => { alert(success ? "BERJAYA! Air Jernih!" : "GAGAL! Urutan Salah."); }, 500);
+            }, 2000);
+        }
+
+        function draw() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            ctx.save();
+            ctx.translate(-cameraX, 0);
+
+            // Lukis Platforms
+            ctx.fillStyle = "#333";
+            platforms.forEach(p => ctx.fillRect(p.x, p.y, p.w, p.h));
+
+            // Lukis Materials
+            materials.forEach(m => {
+                if (!m.collected) {
+                    ctx.fillStyle = m.color;
+                    ctx.fillRect(m.x, m.y, 30, 30);
+                    ctx.fillStyle = "#fff";
+                    ctx.font = "8px 'Press Start 2P'";
+                    ctx.fillText(m.label, m.x - 10, m.y - 15);
+                }
+            });
+
+            // Lukis Enemies
+            enemies.forEach(en => {
+                if (en.alive) {
+                    ctx.fillStyle = "#2ecc71";
+                    ctx.fillRect(en.x, en.y, en.w, en.h);
+                    ctx.fillStyle = "#fff"; 
+                    ctx.fillRect(en.x+5, en.y+5, 5, 5); ctx.fillRect(en.x+20, en.y+5, 5, 5);
+                }
+            });
+
+            // Lukis Player
+            if (player.alive) {
+                ctx.fillStyle = "#e74c3c";
+                ctx.fillRect(player.x, player.y, player.w, player.h);
+                ctx.fillStyle = "#fff"; ctx.fillRect(player.x + 18, player.y + 5, 4, 4);
+            }
+
+            ctx.restore();
+            requestAnimationFrame(() => { update(); draw(); });
+        }
+        draw();
+    </script>
+</body>
+</html>
